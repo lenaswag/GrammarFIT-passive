@@ -1187,7 +1187,7 @@ function quizDiagnosticMarkup(x,z,ok){if(!z.tries||ok||['ROLE','FOCUS','AGENT','
  render=function(){var r=baseRender.apply(this,arguments);gfTone();return r};
  gfTone();
 })();
-</script><script>/* GrammarFIT v19 — account isolation, Supabase Auth and cloud persistence.
+</script><script>/* GrammarFIT v21 — account isolation, Supabase Auth and revision-aware cloud persistence.
    Only the public publishable key belongs in this static page. Never put a secret/service_role key here. */
 (function(){
 'use strict';
@@ -1198,10 +1198,19 @@ const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g
 const clone=v=>JSON.parse(JSON.stringify(v));
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 const same=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
-const packed=c=>({...clone(c.state||{}),_gf19Studio:clone(c.studio||{})});
-// A missing key and an empty/default field are equivalent for initial schema additions only.
-const defaults={logs:[],schedule:{},done:{},diagnosis:null,test:null,session:null,writing:{},badges:{},days:[],bingo:null,onboard:false,archive:{}};
-function mergeFields(base,local,remote){let out={},bad=[];for(const k of new Set([...Object.keys(base),...Object.keys(local),...Object.keys(remote)])){let b=base[k],l=local[k],r=remote[k];if(k==='_gf19Studio'){const m=mergeFields(b||{},l||{},r||{});out[k]=m.out;bad.push(...m.bad.map(x=>'studio.'+x));continue}if(!Object.hasOwn(base,k)&&Object.hasOwn(defaults,k))b=defaults[k];if(l===undefined&&Object.hasOwn(defaults,k))l=defaults[k];if(r===undefined&&Object.hasOwn(defaults,k))r=defaults[k];let v;if(same(l,r))v=l;else if(same(l,b))v=r;else if(same(r,b))v=l;else{bad.push(k);v=l}if(v!==undefined)out[k]=v}return {out,bad}}
+// v21: compare durable learning data, not route/UI preferences or empty defaults.
+const defaults={logs:[],schedule:{},done:{},diagnosis:null,test:null,session:null,writing:{},badges:{},days:[],bingo:null,archive:{},modules:{},levelTests:{},recommendedLevel:0,gf9Discovery:[[null,null],[null,null]],course:{done:{},steps:{},weeks:{},skip:{},final:null,daily:{}},today16:{days:{}}};
+const routeKeys=new Set(['moduleId','moduleStep','selectedLevel','onboard']);
+function syncShape(raw){const p=clone(raw||{});for(const k of routeKeys)delete p[k];if(p.today16&&typeof p.today16==='object')delete p.today16.view;for(const [k,v] of Object.entries(defaults)){if(p[k]===undefined)p[k]=clone(v);else if(k==='course'||k==='today16')p[k]={...clone(v),...p[k]}}p._gf19Studio=p._gf19Studio||{};return p}
+const packed=c=>syncShape({...clone(c.state||{}),_gf19Studio:clone(c.studio||{})});
+const prefix=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length<=b.length&&a.every((x,i)=>same(x,b[i]));
+const empty=v=>v===undefined||v===null||v===''||((Array.isArray(v)||isObj(v))&&Object.keys(v).length===0);
+// Only merge independent fields; keep quiz sessions, assessment results and drafts atomic.
+const splitMaps=new Set(['done','writing','badges','modules','levelTests','schedule','course','course.done','course.steps','course.weeks','course.skip','course.daily','today16','today16.days','_gf19Studio']);
+function mergeFields(base,local,remote,path=''){let out={},bad=[];for(const k of new Set([...Object.keys(base),...Object.keys(local),...Object.keys(remote)])){const name=path?path+'.'+k:k;let b=base[k],l=local[k],r=remote[k],v;if(same(l,r))v=l;else if(same(l,b))v=r;else if(same(r,b))v=l;else if(name==='logs'&&prefix(b||[],l)&&prefix(b||[],r)&&(prefix(l,r)||prefix(r,l)))v=l.length>=r.length?l:r;else if(splitMaps.has(name)&&[b,l,r].every(x=>x===undefined||isObj(x))){const m=mergeFields(b||{},l||{},r||{},name);v=m.out;bad.push(...m.bad)}else{bad.push(name);v=l}if(v!==undefined)out[k]=v}return {out,bad}}
+// v19 caches had no baseline. Recover only a demonstrably older log prefix; preserve local-only writing.
+function legacyRebase(local,remote){if(!local.logs.length||!prefix(local.logs,remote.logs)||local.logs.length>=remote.logs.length||!same(local.archive,remote.archive))return null;const out=clone(remote),newCodes=new Set(remote.logs.slice(local.logs.length).map(x=>x.c));for(const k of new Set([...Object.keys(local),...Object.keys(remote)])){const l=local[k],r=remote[k];if(same(l,r)||k==='logs')continue;if(k==='days'&&Array.isArray(l)&&l.every(x=>r.includes(x)))continue;if(k==='done'&&Object.keys(l||{}).every(x=>same(l[x],r?.[x])))continue;if(k==='schedule'){for(const c of Object.keys(l||{})){if(same(l[c],r?.[c]))continue;if(!newCodes.has(c))return null}continue}if(k==='_gf19Studio'||k==='writing'){const merged={...r};for(const x of Object.keys(l||{})){if(same(l[x],r?.[x]))continue;if(!empty(r?.[x]))return null;merged[x]=l[x]}out[k]=merged;continue}if(Object.hasOwn(defaults,k)&&same(l,defaults[k]))continue;if(empty(l)&&!empty(r))continue;return null}return out}
+
 const unpackPack=p=>{const state=clone(p),studio=state._gf19Studio||{};delete state._gf19Studio;return {state,studio}};
 
 const isObj=v=>v&&typeof v==='object'&&!Array.isArray(v);
@@ -1216,14 +1225,23 @@ function setStatus(s){status=s;paint()}
 function setDraftStatus(s){draftStatus=s;try{const el=$('legacyFrame')?.contentDocument?.getElementById('gf20DraftStatus');if(el)el.textContent=s}catch(e){}}
 function draftContent(studio){const d=studio?.draft;if(!d||!Array.isArray(d.writingValues))return null;return {content:d.writingValues.map(v=>String(v||'').trim()).filter(Boolean).join('\n'),topic:String(d.topicIndex??0),title:String(studio.diaryTitle||'Writing Studio · Draft'),metadata:{draft:d}}}
 // learning_state remains authoritative; writing_records contains a separately visible draft mirror.
-async function syncDraft(){if(!validUser()||conflict||needRead)return false;if(draftJob){await draftJob;return draftPending&&!conflict&&!needRead?syncDraft():!draftPending}if(!draftPending)return true;const uid=user.id;draftJob=(async()=>{try{const row=await readRemote();const studio=rowUnpack(row).studio,d=draftContent(studio);if(d){const {error}=await deadline(client.from('writing_records').upsert({id:uid,user_id:uid,source:'draft',...d},{onConflict:'id'}));if(error)throw error}draftPending=!same(draftContent(cache.studio),d);setDraftStatus(draftPending?'초안 서버 저장 대기':'초안 서버 저장 완료');return !draftPending}catch(e){setDraftStatus('초안 목록 저장 실패 · MY에서 다시 동기화해 주세요.');console.warn('Draft mirror',e?.message);return false}})();try{return await draftJob}finally{draftJob=null}}
+async function syncDraft(){if(!validUser()||conflict||needRead||cache.dirty)return false;if(draftJob){const ok=await draftJob;if(draftPending&&ok&&validUser()&&!cache.dirty&&!conflict&&!needRead){clearTimeout(timer);timer=setTimeout(()=>flush(),900)}return ok&&!draftPending}if(!draftPending)return true;const uid=user.id;draftJob=(async()=>{try{const row=await readRemote();const studio=rowUnpack(row).studio,d=draftContent(studio);if(!same(packed(rowUnpack(row)),rowPack())){setDraftStatus('초안 서버 확인 대기 · 최신 기록 동기화 필요');return false}if(d){const {error}=await deadline(client.from('writing_records').upsert({id:uid,user_id:uid,source:'draft',...d},{onConflict:'id'}));if(error)throw error}draftPending=!same(draftContent(cache.studio),d);setDraftStatus(draftPending?'초안 서버 저장 대기':'초안 서버 저장 완료');if(draftPending&&!cache.dirty&&!conflict&&!needRead){clearTimeout(timer);timer=setTimeout(()=>flush(),900)}return !draftPending}catch(e){setDraftStatus('초안 목록 저장 실패 · MY에서 다시 동기화해 주세요.');console.warn('Draft mirror',e?.message);return false}})();try{return await draftJob}finally{draftJob=null}}
 
 function persist(){if(!user)return;try{localStorage.setItem(key,JSON.stringify(cache));localOK=true}catch(e){localOK=false;setStatus('기기 저장 실패 · 서버 저장을 확인하세요');throw e}}
 function persistQuiet(){try{persist()}catch(e){}}
 function rowPack(){return packed(cache)}
-function rowUnpack(row){const s=isObj(row?.state)?clone(row.state):{};const studio=isObj(s._gf19Studio)?s._gf19Studio:{};delete s._gf19Studio;return {state:s,studio,base:row?.updated_at??null,dirty:false,baseline:{...clone(s),_gf19Studio:clone(studio)}}}
+function rowUnpack(row){const s=isObj(row?.state)?clone(row.state):{};const studio=isObj(s._gf19Studio)?s._gf19Studio:{};delete s._gf19Studio;return {state:s,studio,base:row?.updated_at??null,dirty:false,baseline:packed({state:s,studio})}}
 function replaceFromRow(row){cache=rowUnpack(row);conflict=null;needRead=false;persistQuiet();setStatus(localOK?'서버 기록 불러오기 완료':'기기 저장 실패 · 서버 기록 불러옴');if(draftContent(cache.studio)){draftPending=true;setDraftStatus('서버 초안 불러오기 완료')}}
-function reconcile(row){const remote=packed(rowUnpack(row)),local=rowPack(),rev=row?.updated_at??null;if(same(local,remote)){cache.base=rev;cache.baseline=remote;cache.dirty=false;needRead=false;conflict=null;persistQuiet();return 'same'}if(!cache.dirty){replaceFromRow(row);return 'reload'}if(cache.base===rev){cache.baseline=remote;needRead=false;conflict=null;persistQuiet();return 'push'}if(cache.baseline){const m=mergeFields(cache.baseline,local,remote);if(!m.bad.length){const changed=!same(m.out,local);Object.assign(cache,unpackPack(m.out),{base:rev,baseline:remote,dirty:!same(m.out,remote)});conflict=null;needRead=false;persistQuiet();return changed?'reload':cache.dirty?'push':'same'}}markConflict(row);return 'conflict'}
+function preserveMigration(){try{localStorage.setItem(key+':v21-migration-backup',JSON.stringify(cache));return true}catch(e){return false}}
+function acceptMerged(out,remote,rev,local){const changed=!same(out,local),next=unpackPack(out);for(const k of routeKeys)if(Object.hasOwn(cache.state,k))next.state[k]=cache.state[k];if(cache.state.today16?.view!==undefined&&next.state.today16)next.state.today16.view=cache.state.today16.view;Object.assign(cache,next,{base:rev,baseline:remote,dirty:!same(out,remote)});conflict=null;needRead=false;persistQuiet();if(draftContent(cache.studio))draftPending=true;return changed?'reload':cache.dirty?'push':'same'}
+function reconcile(row){const remote=packed(rowUnpack(row)),local=rowPack(),rev=row?.updated_at??null;const base=cache.baseline?syncShape(cache.baseline):null;
+ if(same(local,remote)){cache.base=rev;cache.baseline=remote;cache.dirty=false;needRead=false;conflict=null;persistQuiet();return 'same'}
+ if(!cache.dirty||(base&&same(local,base))){replaceFromRow(row);return 'reload'}
+ if(cache.base===rev){cache.baseline=remote;cache.dirty=!same(local,remote);needRead=false;conflict=null;persistQuiet();return cache.dirty?'push':'same'}
+ if(base){const m=mergeFields(base,local,remote);if(!m.bad.length)return acceptMerged(m.out,remote,rev,local)}
+ // Older cache migration or a previously misclassified stale snapshot. No destructive choice without a backup.
+ const migrated=base?null:legacyRebase(local,remote);if(migrated&&preserveMigration())return acceptMerged(migrated,remote,rev,local);
+ markConflict(row);return 'conflict'}
 function reloadSafe(){locked=true;clearTimeout(timer);location.reload()}
 
 async function readRemote(){const {data,error}=await deadline(client.from('learning_state').select('state,updated_at').eq('user_id',user.id).maybeSingle());if(error)throw error;return data}
@@ -1231,15 +1249,16 @@ function markConflict(row){conflict={row};needRead=false;setStatus('기기 간 �
 async function initialCloud(){
  key='grammarfit-v19-account:'+user.id;
  const prev=safeJSON(key,null);cache=isObj(prev)&&isObj(prev.state)&&isObj(prev.studio)?prev:{state:{},studio:{},base:null,dirty:false};
- try{const row=await readRemote();if(cache.dirty){const outcome=reconcile(row);if(outcome!=='conflict')setStatus(cache.dirty?'저장 대기 · 이전 기록 동기화':'서버 기록 불러오기 완료')}else replaceFromRow(row);draftPending=!!draftContent(cache.studio)}catch(e){needRead=true;setStatus('서버 연결 실패 · 계정의 기기 기록 사용 중');}
+ try{const row=await readRemote();const outcome=reconcile(row);if(outcome!=='conflict')setStatus(cache.dirty?'저장 대기 · 이전 기록 동기화':'서버 기록 불러오기 완료');draftPending=!!draftContent(cache.studio)}catch(e){needRead=true;setStatus('서버 연결 실패 · 계정의 기기 기록 사용 중');}
 }
-function schedule(){if(!validUser()||conflict||needRead)return;clearTimeout(timer);timer=setTimeout(()=>flush(),900);}
-function changed(){cache.dirty=!cache.baseline||!same(rowPack(),cache.baseline);let error;try{persist()}catch(e){error=e}if(!conflict&&!needRead){if(localOK)setStatus('학습 기록 저장 대기');schedule()}else if(!conflict&&needRead&&booted){clearTimeout(timer);timer=setTimeout(()=>retry(),900)}if(error)throw error}
-async function flush(){
+function schedule(){if(!booted||!validUser()||conflict||needRead||refreshJob)return;clearTimeout(timer);timer=setTimeout(()=>flush(),900);}
+function changed(){cache.dirty=!cache.baseline||!same(rowPack(),syncShape(cache.baseline));let error;try{persist()}catch(e){error=e}if(!conflict&&!needRead){if(localOK)setStatus('학습 기록 저장 대기');schedule()}else if(!conflict&&needRead&&booted){clearTimeout(timer);timer=setTimeout(()=>retry(),900)}if(error)throw error}
+async function flush(fromRefresh=false){
  clearTimeout(timer);timer=null;
+ if(refreshJob&&!fromRefresh)return false;
  if(!validUser()||conflict||needRead)return false;
- if(inflight){await inflight;return cache.dirty&&!conflict&&!needRead?flush():!cache.dirty}
- if(!cache.dirty){await syncDraft();return true;}
+ if(inflight){await inflight;return cache.dirty&&!conflict&&!needRead?flush(fromRefresh):!cache.dirty}
+ if(!cache.dirty){return await syncDraft();}
  const pack=rowPack(),base=cache.base,uid=user.id;
  inflight=(async()=>{try{
    let result;
@@ -1253,13 +1272,13 @@ async function flush(){
  }catch(e){console.warn('GrammarFIT sync',e?.message);needRead=true;setStatus('서버 저장 실패 · 기록 재동기화 필요');persistQuiet();return false}})();
  try{return await inflight}finally{inflight=null}
 }
-async function retry(){if(!validUser())return false;if(inflight){await inflight;if(!validUser())return false}if(conflict){openConflict();return false}try{const outcome=reconcile(await readRemote());if(outcome==='reload'){reloadSafe();return false}if(outcome==='conflict'){openConflict();return false}if(outcome==='same')setStatus('서버 기록 동기화 완료')}catch(e){needRead=true;setStatus('서버 연결 실패 · 다시 시도해 주세요');return false}return flush()}
+async function retry(){if(refreshJob)await refreshJob;if(!validUser())return false;if(inflight){await inflight;if(!validUser())return false}if(conflict){openConflict();return false}try{const outcome=reconcile(await readRemote());if(outcome==='reload'){reloadSafe();return false}if(outcome==='conflict'){openConflict();return false}if(outcome==='same')setStatus('서버 기록 동기화 완료')}catch(e){needRead=true;setStatus('서버 연결 실패 · 다시 시도해 주세요');return false}return flush()}
 
 function backup(){if(!user)return;const b=new Blob([JSON.stringify({state:cache.state,studio:cache.studio},null,2)],{type:'application/json'}),u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download='grammarfit-account-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
 function openConflict(){if(!conflict)return;openDialog('conflict')}
 async function resolveConflict(choice){if(!conflict||authBusy)return;authBusy=true;try{let row=await readRemote();if(choice==='server'){if(!confirm('이 기기의 미동기화 기록은 별도 백업을 남기고 서버 기록으로 바꿀까요?'))return;try{localStorage.setItem(key+':conflict-backup',JSON.stringify(cache))}catch(e){backup()}replaceFromRow(row);locked=true;location.reload()}else{if(!confirm('서버 기록을 이 기기의 기록으로 교체할까요? 다른 기기의 최신 학습 진도가 덮어써질 수 있어요.'))return;try{localStorage.setItem(key+':server-backup',JSON.stringify(rowUnpack(row)))}catch(e){}cache.base=row?.updated_at??null;cache.baseline=packed(rowUnpack(row));cache.dirty=true;conflict=null;needRead=false;persistQuiet();$('gf19dialog').close();await flush()}}catch(e){dialogMsg('기록을 비교하지 못했어요. 연결을 확인해 주세요.')}finally{authBusy=false}}
 function readState(){return user?JSON.stringify(cache.state):safeGet('grammarfit_v3')}
-function writeState(s){if(locked)return;if(!user){localStorage.setItem('grammarfit_v3',JSON.stringify(s));return}if(!same(cache.state,s)){cache.state=clone(s);changed()}else if(cache.dirty)schedule()}
+function writeState(s){if(locked)return;if(!user){localStorage.setItem('grammarfit_v3',JSON.stringify(s));return}if(!same(cache.state,s)){const before=rowPack();cache.state=clone(s);if(!same(before,rowPack()))changed();else{persist();if(cache.dirty)schedule()}}else if(cache.dirty)schedule()}
 function studioRead(k,fallback){return user?(Object.hasOwn(cache.studio,k)?clone(cache.studio[k]):fallback):safeJSON('pvnotebook_'+k,fallback)}
 function studioWrite(k,v){if(locked)return;if(!user){localStorage.setItem('pvnotebook_'+k,JSON.stringify(v));setDraftStatus('이 기기에 자동 저장 완료');return}if(!same(cache.studio[k],v)){cache.studio[k]=clone(v);if(k==='draft'||k==='diaryTitle'){draftPending=true;setDraftStatus(conflict?'기기 저장 중 · 서버 기록 충돌': '초안 서버 저장 대기')}changed();if(conflict)setDraftStatus('기기에 저장 · MY에서 서버 기록 충돌을 해결해 주세요.')}}
 function dbName(name){return user?name+'-account-'+user.id:name}
@@ -1301,7 +1320,11 @@ function track(p){collectionJobs.add(p);p.then(()=>collectionJobs.delete(p),()=>
 window.gf19={resend,get draftStatus(){return draftStatus},get user(){return user},get client(){return client},get locked(){return locked},get status(){return status},get conflict(){return conflict},readState,writeState,studioRead,studioWrite,dbName,accountCard,openDialog,closeDialog,openConflict,resolveConflict,syncNow,logout,backup,putDiary,listDiaries,deleteDiary,track,setStatus,validUser,uuid,paint};
 $('gf19form').addEventListener('submit',submit);$('gf19dialog').addEventListener('cancel',e=>{if(authBusy||mode==='recovery')e.preventDefault()});window.addEventListener('online',()=>{if(validUser()&&!conflict)retry()});
 // Prevent a changed auth identity from being used with another user's in-memory data.
-window.addEventListener('storage',e=>{if(user&&e.key===key&&e.newValue){try{const c=JSON.parse(e.newValue);if(c.base!==cache.base&&c.dirty===false&&!cache.dirty){needRead=true;setStatus('다른 탭의 최신 기록 감지 · MY에서 동기화 확인')}}catch(_){}}});
+let refreshJob=null;
+async function foregroundSync(){if(!booted||!validUser()||authBusy||document.hidden||refreshJob||inflight)return;refreshJob=(async()=>{try{saveCurrent();clearTimeout(timer);timer=null;if(inflight)await inflight;const row=await readRemote();const outcome=reconcile(row);if(outcome==='reload'){reloadSafe();return}if(outcome==='conflict')return;if(outcome==='push'){await flush(true);return}setStatus('서버 기록 동기화 완료');await syncDraft()}catch(e){needRead=true;setStatus('서버 연결 실패 · 기기 기록 보관 중')}})();try{await refreshJob}finally{refreshJob=null;if(validUser()&&cache.dirty&&!conflict&&!needRead)schedule()}}
+window.addEventListener('storage',e=>{if(user&&e.key===key&&e.newValue){try{const c=JSON.parse(e.newValue);if(c.base!==cache.base&&c.dirty===false&&!document.hidden)foregroundSync()}catch(_){}}});
+document.addEventListener('visibilitychange',()=>{if(!booted||!validUser())return;if(document.hidden){saveCurrent();if(!conflict&&!needRead)flush()}else foregroundSync()});
+// Refresh on tab visibility; ordinary focus changes (e.g. input, iframe) do not trigger reloads.
 boot();
 })();
 </script></body></html>
